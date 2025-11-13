@@ -1,0 +1,483 @@
+{
+  "name": "Intelligent Order Routing",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "route-order",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-e5f6-4a5b-8c9d-route001",
+      "name": "Webhook - New Order",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "route-order-webhook",
+      "notes": "Receives new orders that need warehouse routing"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-inventory-api.com/api/warehouses",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "b2c3d4e5-f6a7-5b6c-9d0e-route002",
+      "name": "Fetch Warehouse Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 400],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "6",
+          "name": "Inventory API Key"
+        }
+      },
+      "notes": "Retrieves all warehouse locations and inventory levels"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Intelligent warehouse routing logic\nconst order = $('Webhook - New Order').first().json.body;\nconst warehouses = $input.all().map(item => item.json);\n\n// Helper function to calculate distance (Haversine formula)\nfunction calculateDistance(lat1, lon1, lat2, lon2) {\n  const R = 6371; // Earth's radius in km\n  const dLat = (lat2 - lat1) * Math.PI / 180;\n  const dLon = (lon2 - lon1) * Math.PI / 180;\n  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +\n            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *\n            Math.sin(dLon/2) * Math.sin(dLon/2);\n  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));\n  return R * c;\n}\n\n// Extract order details\nconst shippingAddress = order.shippingAddress;\nconst lineItems = order.lineItems || [];\n\n// Score each warehouse\nconst warehouseScores = warehouses.map(warehouse => {\n  let score = 0;\n  let reasons = [];\n  let canFulfill = true;\n  let missingItems = [];\n  \n  // 1. Check inventory availability (40% weight)\n  let inventoryScore = 0;\n  for (const item of lineItems) {\n    const warehouseItem = warehouse.inventory?.find(inv => \n      inv.sku === item.sku || inv.productId === item.productId\n    );\n    \n    if (!warehouseItem || warehouseItem.quantity < item.quantity) {\n      canFulfill = false;\n      missingItems.push({\n        sku: item.sku,\n        required: item.quantity,\n        available: warehouseItem?.quantity || 0\n      });\n    } else {\n      // Award points for healthy stock levels\n      const stockRatio = warehouseItem.quantity / item.quantity;\n      if (stockRatio > 10) inventoryScore += 10;\n      else if (stockRatio > 5) inventoryScore += 7;\n      else if (stockRatio > 2) inventoryScore += 5;\n      else inventoryScore += 2;\n    }\n  }\n  inventoryScore = inventoryScore / lineItems.length;\n  score += inventoryScore * 0.4;\n  \n  if (inventoryScore > 7) {\n    reasons.push('Excellent stock levels');\n  } else if (inventoryScore > 5) {\n    reasons.push('Good stock levels');\n  }\n  \n  // 2. Calculate distance score (30% weight)\n  let distanceScore = 0;\n  if (warehouse.location?.latitude && warehouse.location?.longitude &&\n      shippingAddress?.latitude && shippingAddress?.longitude) {\n    const distance = calculateDistance(\n      warehouse.location.latitude,\n      warehouse.location.longitude,\n      shippingAddress.latitude,\n      shippingAddress.longitude\n    );\n    \n    // Score inversely proportional to distance\n    if (distance < 100) {\n      distanceScore = 10;\n      reasons.push(`Very close (${Math.round(distance)}km)`);\n    } else if (distance < 300) {\n      distanceScore = 7;\n      reasons.push(`Close (${Math.round(distance)}km)`);\n    } else if (distance < 500) {\n      distanceScore = 5;\n      reasons.push(`Moderate distance (${Math.round(distance)}km)`);\n    } else if (distance < 1000) {\n      distanceScore = 3;\n      reasons.push(`Far (${Math.round(distance)}km)`);\n    } else {\n      distanceScore = 1;\n      reasons.push(`Very far (${Math.round(distance)}km)`);\n    }\n    \n    score += distanceScore * 0.3;\n  }\n  \n  // 3. Warehouse capacity/load score (15% weight)\n  let capacityScore = 0;\n  const utilizationRate = warehouse.currentOrders / warehouse.maxCapacity || 0;\n  if (utilizationRate < 0.5) {\n    capacityScore = 10;\n    reasons.push('Low utilization - high capacity');\n  } else if (utilizationRate < 0.7) {\n    capacityScore = 7;\n    reasons.push('Moderate utilization');\n  } else if (utilizationRate < 0.9) {\n    capacityScore = 4;\n    reasons.push('High utilization');\n  } else {\n    capacityScore = 1;\n    reasons.push('Near capacity');\n  }\n  score += capacityScore * 0.15;\n  \n  // 4. Zone/region preference (10% weight)\n  let zoneScore = 0;\n  if (warehouse.zone === shippingAddress?.countryCode) {\n    zoneScore = 10;\n    reasons.push('Same country - optimal shipping');\n  } else if (warehouse.shippingZones?.includes(shippingAddress?.countryCode)) {\n    zoneScore = 7;\n    reasons.push('Supported shipping zone');\n  } else {\n    zoneScore = 3;\n  }\n  score += zoneScore * 0.1;\n  \n  // 5. Warehouse performance metrics (5% weight)\n  let performanceScore = 0;\n  if (warehouse.metrics) {\n    const avgFulfillmentTime = warehouse.metrics.avgFulfillmentTime || 48;\n    const accuracy = warehouse.metrics.accuracy || 0.95;\n    \n    if (avgFulfillmentTime < 24 && accuracy > 0.98) {\n      performanceScore = 10;\n      reasons.push('Excellent performance history');\n    } else if (avgFulfillmentTime < 48 && accuracy > 0.95) {\n      performanceScore = 7;\n      reasons.push('Good performance history');\n    } else {\n      performanceScore = 4;\n    }\n  }\n  score += performanceScore * 0.05;\n  \n  return {\n    warehouseId: warehouse.id,\n    warehouseName: warehouse.name,\n    location: warehouse.location,\n    score: Math.round(score * 10) / 10,\n    canFulfill,\n    missingItems,\n    reasons,\n    details: {\n      inventoryScore: Math.round(inventoryScore * 10) / 10,\n      distanceScore: Math.round(distanceScore * 10) / 10,\n      capacityScore: Math.round(capacityScore * 10) / 10,\n      zoneScore: Math.round(zoneScore * 10) / 10,\n      performanceScore: Math.round(performanceScore * 10) / 10\n    }\n  };\n});\n\n// Filter warehouses that can fulfill and sort by score\nconst fulfillableWarehouses = warehouseScores\n  .filter(w => w.canFulfill)\n  .sort((a, b) => b.score - a.score);\n\nconst bestWarehouse = fulfillableWarehouses[0];\nconst alternatives = fulfillableWarehouses.slice(1, 3);\n\nconst result = {\n  orderId: order.orderId,\n  orderNumber: order.orderNumber,\n  routingDecision: {\n    selectedWarehouse: bestWarehouse || null,\n    alternativeWarehouses: alternatives,\n    canFulfill: fulfillableWarehouses.length > 0,\n    totalWarehousesEvaluated: warehouses.length,\n    fulfillableWarehouses: fulfillableWarehouses.length\n  },\n  orderDetails: {\n    lineItems: lineItems.map(item => ({\n      sku: item.sku,\n      name: item.name,\n      quantity: item.quantity\n    })),\n    shippingAddress: {\n      city: shippingAddress?.city,\n      province: shippingAddress?.province,\n      country: shippingAddress?.country,\n      zip: shippingAddress?.zip\n    }\n  },\n  timestamp: new Date().toISOString()\n};\n\nreturn [result];"
+      },
+      "id": "c3d4e5f6-a7b8-6c7d-0e1f-route003",
+      "name": "Calculate Warehouse Scores",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 400],
+      "notes": "Intelligently scores warehouses based on distance, inventory, capacity, and performance"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "can-fulfill",
+              "leftValue": "={{ $json.routingDecision.canFulfill }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d4e5f6a7-b8c9-7d8e-1f2a-route004",
+      "name": "Can Fulfill?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [900, 400],
+      "notes": "Checks if any warehouse can fulfill the order"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-oms-api.com/api/orders/={{ $json.orderId }}/assign-warehouse",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"orderId\": \"{{ $json.orderId }}\",\n  \"warehouseId\": \"{{ $json.routingDecision.selectedWarehouse.warehouseId }}\",\n  \"warehouseName\": \"{{ $json.routingDecision.selectedWarehouse.warehouseName }}\",\n  \"routingScore\": {{ $json.routingDecision.selectedWarehouse.score }},\n  \"routingReasons\": {{ $json.routingDecision.selectedWarehouse.reasons }},\n  \"assignedAt\": \"{{ $json.timestamp }}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "e5f6a7b8-c9d0-8e9f-2a3b-route005",
+      "name": "Assign to Warehouse",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OMS API Key"
+        }
+      },
+      "notes": "Updates OMS with warehouse assignment"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-inventory-api.com/api/warehouses/={{ $json.routingDecision.selectedWarehouse.warehouseId }}/reserve",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"orderId\": \"{{ $json.orderId }}\",\n  \"items\": {{ $json.orderDetails.lineItems }}\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "f6a7b8c9-d0e1-9f0a-3b4c-route006",
+      "name": "Reserve Inventory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "6",
+          "name": "Inventory API Key"
+        }
+      },
+      "notes": "Reserves inventory at selected warehouse"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "status",
+              "name": "status",
+              "value": "routed",
+              "type": "string"
+            },
+            {
+              "id": "warehouse",
+              "name": "assignedWarehouse",
+              "value": "={{ $('Calculate Warehouse Scores').item.json.routingDecision.selectedWarehouse }}",
+              "type": "object"
+            },
+            {
+              "id": "order-id",
+              "name": "orderId",
+              "value": "={{ $('Calculate Warehouse Scores').item.json.orderId }}",
+              "type": "string"
+            },
+            {
+              "id": "message",
+              "name": "message",
+              "value": "Order successfully routed to warehouse",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "a7b8c9d0-e1f2-0a1b-4c5d-route007",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1580, 300],
+      "notes": "Formats successful routing response"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "status",
+              "name": "status",
+              "value": "routing_failed",
+              "type": "string"
+            },
+            {
+              "id": "reason",
+              "name": "reason",
+              "value": "No warehouse can fulfill this order - insufficient inventory",
+              "type": "string"
+            },
+            {
+              "id": "order-id",
+              "name": "orderId",
+              "value": "={{ $json.orderId }}",
+              "type": "string"
+            },
+            {
+              "id": "evaluated",
+              "name": "warehousesEvaluated",
+              "value": "={{ $json.routingDecision.totalWarehousesEvaluated }}",
+              "type": "number"
+            },
+            {
+              "id": "requires-action",
+              "name": "requiresAction",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "id": "b8c9d0e1-f2a3-1b2c-5d6e-route008",
+      "name": "Cannot Fulfill",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1140, 500],
+      "notes": "Handles cases where no warehouse can fulfill"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-oms-api.com/api/orders/={{ $json.orderId }}/backorder",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"orderId\": \"{{ $json.orderId }}\",\n  \"status\": \"backorder\",\n  \"reason\": \"{{ $json.reason }}\",\n  \"timestamp\": \"{{ $now.toISO() }}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "c9d0e1f2-a3b4-2c3d-6e7f-route009",
+      "name": "Create Backorder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 500],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OMS API Key"
+        }
+      },
+      "notes": "Creates backorder for items that cannot be fulfilled"
+    },
+    {
+      "parameters": {
+        "channel": "logistics-alerts",
+        "messageType": "text",
+        "text": "=⚠️ ROUTING ALERT - Cannot Fulfill Order\\n\\nOrder ID: {{ $json.orderId }}\\nWarehouses Evaluated: {{ $json.warehousesEvaluated }}\\nAction Required: Manual review or procurement needed\\nTimestamp: {{ $now.toISO() }}"
+      },
+      "id": "d0e1f2a3-b4c5-3d4e-7f8a-route010",
+      "name": "Alert Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1580, 500],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack Workspace"
+        }
+      },
+      "notes": "Alerts team when order cannot be fulfilled"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "e1f2a3b4-c5d6-4e5f-8a9b-route011",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1800, 400],
+      "notes": "Returns routing result to caller"
+    },
+    {
+      "parameters": {},
+      "id": "f2a3b4c5-d6e7-5f6a-9b0c-route012",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 200],
+      "parameters": {
+        "content": "## Intelligent Order Routing\n\nThis workflow:\n1. Receives order routing requests via webhook\n2. Fetches all warehouse data (location, inventory, capacity)\n3. Calculates intelligent scores based on:\n   - Inventory availability (40%)\n   - Distance to customer (30%)\n   - Warehouse capacity (15%)\n   - Shipping zone match (10%)\n   - Performance metrics (5%)\n4. Assigns order to best warehouse\n5. Reserves inventory\n6. Handles backorders if no warehouse can fulfill\n\n**Setup Required:**\n- Configure warehouse/inventory API endpoint\n- Configure OMS API endpoint\n- Set up Slack notifications\n- Add geocoding for address lat/lon if needed",
+        "height": 460,
+        "width": 440
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - New Order": {
+      "main": [
+        [
+          {
+            "node": "Fetch Warehouse Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Warehouse Data": {
+      "main": [
+        [
+          {
+            "node": "Calculate Warehouse Scores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Warehouse Scores": {
+      "main": [
+        [
+          {
+            "node": "Can Fulfill?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can Fulfill?": {
+      "main": [
+        [
+          {
+            "node": "Assign to Warehouse",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cannot Fulfill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assign to Warehouse": {
+      "main": [
+        [
+          {
+            "node": "Reserve Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Inventory": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success Response": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cannot Fulfill": {
+      "main": [
+        [
+          {
+            "node": "Create Backorder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Backorder": {
+      "main": [
+        [
+          {
+            "node": "Alert Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Team": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "logistics",
+      "id": "1"
+    },
+    {
+      "name": "routing",
+      "id": "4"
+    },
+    {
+      "name": "warehouse",
+      "id": "5"
+    }
+  ],
+  "meta": {
+    "instanceId": "logistics-intelligent-order-routing"
+  },
+  "active": false
+}

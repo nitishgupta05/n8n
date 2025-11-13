@@ -1,0 +1,585 @@
+{
+  "name": "Return Authorization (RMA) Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "return-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-e5f6-4a5b-8c9d-rma001",
+      "name": "Webhook - Return Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "return-request-webhook",
+      "notes": "Receives return requests from customers or customer service"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-oms-api.com/api/orders/={{ $json.body.orderId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "b2c3d4e5-f6a7-5b6c-9d0e-rma002",
+      "name": "Fetch Original Order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 400],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OMS API Key"
+        }
+      },
+      "notes": "Retrieves original order details for validation"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate return eligibility\nconst returnRequest = $('Webhook - Return Request').first().json.body;\nconst originalOrder = $input.first().json;\n\n// Extract return details\nconst requestedItems = returnRequest.items || [];\nconst returnReason = returnRequest.reason || 'not_specified';\nconst customerComment = returnRequest.comment || '';\n\n// Calculate order age\nconst orderDate = new Date(originalOrder.createdAt);\nconst currentDate = new Date();\nconst daysSinceOrder = Math.floor((currentDate - orderDate) / (1000 * 60 * 60 * 24));\n\n// Return policy configuration\nconst RETURN_WINDOW_DAYS = 30;\nconst EXTENDED_RETURN_REASONS = ['defective', 'wrong_item', 'damaged'];\nconst EXTENDED_WINDOW_DAYS = 60;\nconst AUTO_APPROVE_REASONS = ['defective', 'wrong_item', 'damaged', 'not_as_described'];\nconst AUTO_APPROVE_VALUE_THRESHOLD = 100; // Auto-approve returns under this amount\n\n// Validation checks\nconst validations = {\n  orderExists: !!originalOrder.orderId,\n  orderPaid: originalOrder.status?.financialStatus === 'paid',\n  orderFulfilled: originalOrder.status?.fulfillmentStatus === 'fulfilled',\n  withinReturnWindow: daysSinceOrder <= RETURN_WINDOW_DAYS,\n  withinExtendedWindow: daysSinceOrder <= EXTENDED_WINDOW_DAYS && \n    EXTENDED_RETURN_REASONS.includes(returnReason),\n  itemsValid: true,\n  itemsExist: true\n};\n\n// Validate requested items exist in original order\nconst validatedItems = [];\nlet totalReturnValue = 0;\n\nfor (const requestedItem of requestedItems) {\n  const originalItem = originalOrder.lineItems?.find(item => \n    item.id === requestedItem.lineItemId || item.sku === requestedItem.sku\n  );\n  \n  if (!originalItem) {\n    validations.itemsExist = false;\n    continue;\n  }\n  \n  // Check quantity\n  const returnQuantity = requestedItem.quantity || 1;\n  if (returnQuantity > originalItem.quantity) {\n    validations.itemsValid = false;\n  }\n  \n  const itemReturnValue = originalItem.price * returnQuantity;\n  totalReturnValue += itemReturnValue;\n  \n  validatedItems.push({\n    lineItemId: originalItem.id,\n    sku: originalItem.sku,\n    name: originalItem.name,\n    quantityOrdered: originalItem.quantity,\n    quantityToReturn: returnQuantity,\n    unitPrice: originalItem.price,\n    totalValue: itemReturnValue,\n    reason: returnReason,\n    condition: requestedItem.condition || 'unknown'\n  });\n}\n\n// Overall eligibility\nconst isEligible = validations.orderExists && \n                   validations.orderPaid && \n                   validations.orderFulfilled &&\n                   (validations.withinReturnWindow || validations.withinExtendedWindow) &&\n                   validations.itemsValid &&\n                   validations.itemsExist;\n\n// Determine if auto-approval is possible\nconst autoApprove = isEligible && (\n  AUTO_APPROVE_REASONS.includes(returnReason) ||\n  totalReturnValue <= AUTO_APPROVE_VALUE_THRESHOLD\n);\n\n// Generate preliminary RMA number\nconst rmaNumber = `RMA-${Date.now()}-${originalOrder.orderId}`;\n\nconst result = {\n  rmaNumber: rmaNumber,\n  status: isEligible ? (autoApprove ? 'auto_approved' : 'pending_review') : 'rejected',\n  \n  // Original order details\n  order: {\n    orderId: originalOrder.orderId,\n    orderNumber: originalOrder.orderNumber,\n    orderDate: originalOrder.createdAt,\n    daysSinceOrder: daysSinceOrder,\n    customer: originalOrder.customer\n  },\n  \n  // Return request details\n  returnRequest: {\n    reason: returnReason,\n    customerComment: customerComment,\n    requestedAt: new Date().toISOString(),\n    items: validatedItems,\n    totalValue: totalReturnValue\n  },\n  \n  // Validation results\n  eligibility: {\n    isEligible: isEligible,\n    autoApprove: autoApprove,\n    validations: validations,\n    rejectionReasons: Object.entries(validations)\n      .filter(([key, value]) => !value)\n      .map(([key]) => key)\n  },\n  \n  // Processing metadata\n  metadata: {\n    returnWindow: validations.withinExtendedWindow ? \n      EXTENDED_WINDOW_DAYS : RETURN_WINDOW_DAYS,\n    requiresManualReview: isEligible && !autoApprove,\n    priority: EXTENDED_RETURN_REASONS.includes(returnReason) ? 'high' : 'normal'\n  }\n};\n\nreturn [result];"
+      },
+      "id": "c3d4e5f6-a7b8-6c7d-0e1f-rma003",
+      "name": "Validate Return Eligibility",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 400],
+      "notes": "Validates return request against return policy and order history"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "is-eligible",
+              "leftValue": "={{ $json.eligibility.isEligible }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d4e5f6a7-b8c9-7d8e-1f2a-rma004",
+      "name": "Is Eligible?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [900, 400],
+      "notes": "Routes to approval or rejection flow"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "auto-approve",
+              "leftValue": "={{ $json.eligibility.autoApprove }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "e5f6a7b8-c9d0-8e9f-2a3b-rma005",
+      "name": "Auto-Approve?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1120, 300],
+      "notes": "Determines if manual review is needed"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-oms-api.com/api/returns",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"rmaNumber\": \"{{ $json.rmaNumber }}\",\n  \"orderId\": \"{{ $json.order.orderId }}\",\n  \"status\": \"approved\",\n  \"approvalType\": \"automatic\",\n  \"items\": {{ $json.returnRequest.items }},\n  \"totalValue\": {{ $json.returnRequest.totalValue }},\n  \"reason\": \"{{ $json.returnRequest.reason }}\",\n  \"approvedAt\": \"{{ $now.toISO() }}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "f6a7b8c9-d0e1-9f0a-3b4c-rma006",
+      "name": "Create Approved RMA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OMS API Key"
+        }
+      },
+      "notes": "Creates approved RMA in system"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.shipengine.com/v1/labels",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "API-Key",
+              "value": "={{$credentials.shipEngineApiKey}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"label_format\": \"pdf\",\n  \"shipment\": {\n    \"service_code\": \"usps_priority_mail\",\n    \"ship_to\": {\n      \"name\": \"Returns Department\",\n      \"address_line1\": \"123 Warehouse St\",\n      \"city_locality\": \"Los Angeles\",\n      \"state_province\": \"CA\",\n      \"postal_code\": \"90001\",\n      \"country_code\": \"US\"\n    },\n    \"ship_from\": {\n      \"name\": \"{{ $json.order.customer.firstName }} {{ $json.order.customer.lastName }}\",\n      \"address_line1\": \"Customer Address\",\n      \"city_locality\": \"City\",\n      \"state_province\": \"State\",\n      \"postal_code\": \"Zip\",\n      \"country_code\": \"US\"\n    },\n    \"packages\": [\n      {\n        \"weight\": {\n          \"value\": 5,\n          \"unit\": \"pound\"\n        }\n      }\n    ]\n  }\n}",
+        "options": {}
+      },
+      "id": "a7b8c9d0-e1f2-0a1b-4c5d-rma007",
+      "name": "Generate Return Label",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "10",
+          "name": "ShipEngine API Key"
+        }
+      },
+      "notes": "Generates prepaid return shipping label"
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "returns@yourstore.com",
+        "toEmail": "={{ $('Validate Return Eligibility').item.json.order.customer.email }}",
+        "subject": "=Your Return Request #{{ $('Validate Return Eligibility').item.json.rmaNumber }} - Approved",
+        "emailFormat": "html",
+        "htmlMessage": "=<html>\n<body style=\"font-family: Arial, sans-serif; line-height: 1.6; color: #333;\">\n  <div style=\"max-width: 600px; margin: 0 auto; padding: 20px;\">\n    <h2 style=\"color: #4CAF50;\">✓ Your Return Has Been Approved</h2>\n    \n    <p>Dear {{ $('Validate Return Eligibility').item.json.order.customer.firstName }},</p>\n    \n    <p>Your return request has been approved. Here are the details:</p>\n    \n    <div style=\"background-color: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;\">\n      <p><strong>RMA Number:</strong> {{ $('Validate Return Eligibility').item.json.rmaNumber }}</p>\n      <p><strong>Original Order:</strong> {{ $('Validate Return Eligibility').item.json.order.orderNumber }}</p>\n      <p><strong>Return Value:</strong> ${{ $('Validate Return Eligibility').item.json.returnRequest.totalValue }}</p>\n    </div>\n    \n    <h3>Return Instructions:</h3>\n    <ol>\n      <li>Print the attached return shipping label</li>\n      <li>Pack your items securely in a box</li>\n      <li>Attach the label to the outside of the package</li>\n      <li>Drop off at any authorized shipping location</li>\n    </ol>\n    \n    <p><strong>Note:</strong> Please include the RMA number ({{ $('Validate Return Eligibility').item.json.rmaNumber }}) inside the package.</p>\n    \n    <p>Your refund will be processed within 5-7 business days after we receive and inspect your return.</p>\n    \n    <p>If you have any questions, please contact our customer service team.</p>\n    \n    <p>Thank you for your business!</p>\n    \n    <p style=\"color: #666; font-size: 12px; margin-top: 30px; border-top: 1px solid #ddd; padding-top: 15px;\">\n      This is an automated message. Please do not reply to this email.\n    </p>\n  </div>\n</body>\n</html>",
+        "options": {
+          "attachments": "={{ 'return_label_' + $('Validate Return Eligibility').item.json.rmaNumber + '.pdf' }}"
+        }
+      },
+      "id": "b8c9d0e1-f2a3-1b2c-5d6e-rma008",
+      "name": "Send Approval Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1780, 200],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "11",
+          "name": "Gmail Account"
+        }
+      },
+      "notes": "Sends approval email with return label to customer"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-oms-api.com/api/returns/pending-review",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"rmaNumber\": \"{{ $json.rmaNumber }}\",\n  \"orderId\": \"{{ $json.order.orderId }}\",\n  \"status\": \"pending_review\",\n  \"items\": {{ $json.returnRequest.items }},\n  \"totalValue\": {{ $json.returnRequest.totalValue }},\n  \"reason\": \"{{ $json.returnRequest.reason }}\",\n  \"customerComment\": \"{{ $json.returnRequest.customerComment }}\",\n  \"priority\": \"{{ $json.metadata.priority }}\",\n  \"createdAt\": \"{{ $now.toISO() }}\"\n}",
+        "options": {}
+      },
+      "id": "c9d0e1f2-a3b4-2c3d-6e7f-rma009",
+      "name": "Queue for Manual Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 400],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OMS API Key"
+        }
+      },
+      "notes": "Adds return to manual review queue"
+    },
+    {
+      "parameters": {
+        "channel": "returns-review",
+        "messageType": "text",
+        "text": "=🔍 New Return Requires Manual Review\\n\\n*RMA Number:* {{ $json.rmaNumber }}\\n*Order:* {{ $json.order.orderNumber }}\\n*Customer:* {{ $json.order.customer.firstName }} {{ $json.order.customer.lastName }}\\n*Value:* ${{ $json.returnRequest.totalValue }}\\n*Reason:* {{ $json.returnRequest.reason }}\\n*Priority:* {{ $json.metadata.priority }}\\n*Days Since Order:* {{ $json.order.daysSinceOrder }}\\n\\n*Customer Comment:*\\n{{ $json.returnRequest.customerComment || 'None provided' }}\\n\\n*Items:*\\n{{ $json.returnRequest.items.map(item => `• ${item.name} (Qty: ${item.quantityToReturn})`).join('\\\\n') }}\\n\\n<Link to review system>"
+      },
+      "id": "d0e1f2a3-b4c5-3d4e-7f8a-rma010",
+      "name": "Notify Review Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1560, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack Workspace"
+        }
+      },
+      "notes": "Notifies team that manual review is needed"
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "returns@yourstore.com",
+        "toEmail": "={{ $json.order.customer.email }}",
+        "subject": "=Your Return Request #{{ $json.rmaNumber }} - Under Review",
+        "emailFormat": "html",
+        "htmlMessage": "=<html>\n<body style=\"font-family: Arial, sans-serif; line-height: 1.6; color: #333;\">\n  <div style=\"max-width: 600px; margin: 0 auto; padding: 20px;\">\n    <h2 style=\"color: #2196F3;\">Your Return Request is Being Reviewed</h2>\n    \n    <p>Dear {{ $json.order.customer.firstName }},</p>\n    \n    <p>We have received your return request and it is currently under review by our team.</p>\n    \n    <div style=\"background-color: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;\">\n      <p><strong>RMA Number:</strong> {{ $json.rmaNumber }}</p>\n      <p><strong>Original Order:</strong> {{ $json.order.orderNumber }}</p>\n      <p><strong>Status:</strong> Pending Review</p>\n    </div>\n    \n    <p>We will review your request and respond within 1-2 business days.</p>\n    \n    <p>If you have any questions, please reference your RMA number when contacting us.</p>\n    \n    <p>Thank you for your patience!</p>\n  </div>\n</body>\n</html>",
+        "options": {}
+      },
+      "id": "e1f2a3b4-c5d6-4e5f-8a9b-rma011",
+      "name": "Send Review Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1780, 400],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "11",
+          "name": "Gmail Account"
+        }
+      },
+      "notes": "Sends acknowledgment email for manual review"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "rejected",
+              "name": "status",
+              "value": "rejected",
+              "type": "string"
+            },
+            {
+              "id": "rma",
+              "name": "rmaNumber",
+              "value": "={{ $json.rmaNumber }}",
+              "type": "string"
+            },
+            {
+              "id": "reasons",
+              "name": "rejectionReasons",
+              "value": "={{ $json.eligibility.rejectionReasons }}",
+              "type": "object"
+            },
+            {
+              "id": "order",
+              "name": "orderId",
+              "value": "={{ $json.order.orderId }}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "f2a3b4c5-d6e7-5f6a-9b0c-rma012",
+      "name": "Format Rejection",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1120, 600],
+      "notes": "Formats rejection response"
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "returns@yourstore.com",
+        "toEmail": "={{ $('Validate Return Eligibility').item.json.order.customer.email }}",
+        "subject": "=Your Return Request #{{ $json.rmaNumber }} - Unable to Process",
+        "emailFormat": "html",
+        "htmlMessage": "=<html>\n<body style=\"font-family: Arial, sans-serif; line-height: 1.6; color: #333;\">\n  <div style=\"max-width: 600px; margin: 0 auto; padding: 20px;\">\n    <h2 style=\"color: #f44336;\">Unable to Process Your Return Request</h2>\n    \n    <p>Dear {{ $('Validate Return Eligibility').item.json.order.customer.firstName }},</p>\n    \n    <p>Unfortunately, we are unable to process your return request for the following reason(s):</p>\n    \n    <div style=\"background-color: #fff3f3; padding: 15px; border-radius: 5px; border-left: 4px solid #f44336; margin: 20px 0;\">\n      {{ $json.rejectionReasons.map(reason => `<p>• ${reason.replace('_', ' ')}</p>`).join('') }}\n    </div>\n    \n    <div style=\"background-color: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;\">\n      <p><strong>Reference Number:</strong> {{ $json.rmaNumber }}</p>\n      <p><strong>Original Order:</strong> {{ $('Validate Return Eligibility').item.json.order.orderNumber }}</p>\n    </div>\n    \n    <p>If you believe this is an error or have extenuating circumstances, please contact our customer service team at support@yourstore.com.</p>\n    \n    <p>We appreciate your understanding.</p>\n  </div>\n</body>\n</html>",
+        "options": {}
+      },
+      "id": "a3b4c5d6-e7f8-6a7b-0c1d-rma013",
+      "name": "Send Rejection Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1340, 600],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "11",
+          "name": "Gmail Account"
+        }
+      },
+      "notes": "Sends rejection email to customer"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "b4c5d6e7-f8a9-7b8c-1d2e-rma014",
+      "name": "Merge All Outcomes",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [2000, 400],
+      "notes": "Combines all possible outcomes"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { rmaNumber: $('Validate Return Eligibility').item.json.rmaNumber, status: $('Validate Return Eligibility').item.json.status, message: 'Return request processed' } }}",
+        "options": {}
+      },
+      "id": "c5d6e7f8-a9b0-8c9d-2e3f-rma015",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2220, 400],
+      "notes": "Returns response to webhook caller"
+    },
+    {
+      "parameters": {},
+      "id": "d6e7f8a9-b0c1-9d0e-3f4a-rma016",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 180],
+      "parameters": {
+        "content": "## Return Authorization (RMA) Workflow\n\nThis workflow:\n1. Receives return requests via webhook\n2. Fetches original order details\n3. Validates return eligibility:\n   - Order age (30-day standard, 60-day for defects)\n   - Payment status\n   - Fulfillment status\n   - Item validity\n4. Auto-approves eligible returns:\n   - Defective/wrong items\n   - Returns under $100\n5. Queues complex cases for manual review\n6. Generates prepaid return labels\n7. Sends customer communications\n8. Rejects ineligible returns with explanation\n\n**Setup Required:**\n- Configure OMS API endpoint\n- Set up ShipEngine for labels\n- Configure Gmail for notifications\n- Set up Slack for team alerts\n- Customize return policy parameters",
+        "height": 580,
+        "width": 420
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - Return Request": {
+      "main": [
+        [
+          {
+            "node": "Fetch Original Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Original Order": {
+      "main": [
+        [
+          {
+            "node": "Validate Return Eligibility",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Return Eligibility": {
+      "main": [
+        [
+          {
+            "node": "Is Eligible?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Eligible?": {
+      "main": [
+        [
+          {
+            "node": "Auto-Approve?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auto-Approve?": {
+      "main": [
+        [
+          {
+            "node": "Create Approved RMA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue for Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Approved RMA": {
+      "main": [
+        [
+          {
+            "node": "Generate Return Label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Return Label": {
+      "main": [
+        [
+          {
+            "node": "Send Approval Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approval Email": {
+      "main": [
+        [
+          {
+            "node": "Merge All Outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue for Manual Review": {
+      "main": [
+        [
+          {
+            "node": "Notify Review Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Review Team": {
+      "main": [
+        [
+          {
+            "node": "Send Review Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Review Email": {
+      "main": [
+        [
+          {
+            "node": "Merge All Outcomes",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Format Rejection": {
+      "main": [
+        [
+          {
+            "node": "Send Rejection Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Rejection Email": {
+      "main": [
+        [
+          {
+            "node": "Merge All Outcomes",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge All Outcomes": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "logistics",
+      "id": "1"
+    },
+    {
+      "name": "returns",
+      "id": "8"
+    },
+    {
+      "name": "rma",
+      "id": "9"
+    }
+  ],
+  "meta": {
+    "instanceId": "logistics-return-authorization"
+  },
+  "active": false
+}

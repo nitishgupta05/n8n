@@ -1,0 +1,435 @@
+{
+  "name": "Multi-Channel Order Ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "topic": "orders/create"
+      },
+      "id": "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d",
+      "name": "Shopify Order Created",
+      "type": "n8n-nodes-base.shopifyTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "shopify-order-webhook",
+      "credentials": {
+        "shopifyAccessTokenApi": {
+          "id": "1",
+          "name": "Shopify Account"
+        }
+      },
+      "notes": "Triggers when a new order is created in Shopify"
+    },
+    {
+      "parameters": {
+        "event": "order.created"
+      },
+      "id": "b2c3d4e5-f6a7-5b6c-9d0e-1f2a3b4c5d6e",
+      "name": "WooCommerce Order Created",
+      "type": "n8n-nodes-base.wooCommerceTrigger",
+      "typeVersion": 1,
+      "position": [240, 500],
+      "webhookId": "woocommerce-order-webhook",
+      "credentials": {
+        "wooCommerceApi": {
+          "id": "2",
+          "name": "WooCommerce Account"
+        }
+      },
+      "notes": "Triggers when a new order is created in WooCommerce"
+    },
+    {
+      "parameters": {},
+      "id": "c3d4e5f6-a7b8-6c7d-0e1f-2a3b4c5d6e7f",
+      "name": "Merge Orders",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [520, 400],
+      "notes": "Combines orders from both platforms into a single stream"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize order data from different platforms\nconst normalizedOrders = [];\n\nfor (const item of $input.all()) {\n  const data = item.json;\n  \n  // Detect source platform\n  const platform = data.admin_graphql_api_id ? 'shopify' : 'woocommerce';\n  \n  let normalizedOrder = {};\n  \n  if (platform === 'shopify') {\n    // Normalize Shopify order\n    normalizedOrder = {\n      platform: 'shopify',\n      orderId: data.id?.toString(),\n      orderNumber: data.order_number || data.name,\n      externalOrderId: data.id?.toString(),\n      createdAt: data.created_at,\n      updatedAt: data.updated_at,\n      customer: {\n        id: data.customer?.id?.toString(),\n        email: data.customer?.email,\n        firstName: data.customer?.first_name,\n        lastName: data.customer?.last_name,\n        phone: data.customer?.phone\n      },\n      shippingAddress: {\n        firstName: data.shipping_address?.first_name,\n        lastName: data.shipping_address?.last_name,\n        company: data.shipping_address?.company,\n        address1: data.shipping_address?.address1,\n        address2: data.shipping_address?.address2,\n        city: data.shipping_address?.city,\n        province: data.shipping_address?.province,\n        provinceCode: data.shipping_address?.province_code,\n        country: data.shipping_address?.country,\n        countryCode: data.shipping_address?.country_code,\n        zip: data.shipping_address?.zip,\n        phone: data.shipping_address?.phone\n      },\n      billingAddress: {\n        firstName: data.billing_address?.first_name,\n        lastName: data.billing_address?.last_name,\n        company: data.billing_address?.company,\n        address1: data.billing_address?.address1,\n        address2: data.billing_address?.address2,\n        city: data.billing_address?.city,\n        province: data.billing_address?.province,\n        provinceCode: data.billing_address?.province_code,\n        country: data.billing_address?.country,\n        countryCode: data.billing_address?.country_code,\n        zip: data.billing_address?.zip,\n        phone: data.billing_address?.phone\n      },\n      lineItems: data.line_items?.map(item => ({\n        id: item.id?.toString(),\n        productId: item.product_id?.toString(),\n        variantId: item.variant_id?.toString(),\n        sku: item.sku,\n        name: item.name,\n        title: item.title,\n        quantity: item.quantity,\n        price: parseFloat(item.price),\n        totalDiscount: parseFloat(item.total_discount || 0),\n        requiresShipping: item.requires_shipping,\n        taxable: item.taxable,\n        weight: item.grams ? item.grams / 1000 : null,\n        weightUnit: 'kg'\n      })) || [],\n      financials: {\n        subtotalPrice: parseFloat(data.subtotal_price || 0),\n        totalPrice: parseFloat(data.total_price || 0),\n        totalTax: parseFloat(data.total_tax || 0),\n        totalDiscount: parseFloat(data.total_discounts || 0),\n        totalShipping: parseFloat(data.total_shipping_price_set?.shop_money?.amount || 0),\n        currency: data.currency\n      },\n      status: {\n        financialStatus: data.financial_status,\n        fulfillmentStatus: data.fulfillment_status || 'unfulfilled'\n      },\n      metadata: {\n        rawData: data,\n        tags: data.tags?.split(',').map(t => t.trim()) || [],\n        note: data.note\n      }\n    };\n  } else {\n    // Normalize WooCommerce order\n    normalizedOrder = {\n      platform: 'woocommerce',\n      orderId: data.id?.toString(),\n      orderNumber: data.number || data.id?.toString(),\n      externalOrderId: data.id?.toString(),\n      createdAt: data.date_created,\n      updatedAt: data.date_modified,\n      customer: {\n        id: data.customer_id?.toString(),\n        email: data.billing?.email,\n        firstName: data.billing?.first_name,\n        lastName: data.billing?.last_name,\n        phone: data.billing?.phone\n      },\n      shippingAddress: {\n        firstName: data.shipping?.first_name,\n        lastName: data.shipping?.last_name,\n        company: data.shipping?.company,\n        address1: data.shipping?.address_1,\n        address2: data.shipping?.address_2,\n        city: data.shipping?.city,\n        province: data.shipping?.state,\n        provinceCode: data.shipping?.state,\n        country: data.shipping?.country,\n        countryCode: data.shipping?.country,\n        zip: data.shipping?.postcode,\n        phone: data.shipping?.phone\n      },\n      billingAddress: {\n        firstName: data.billing?.first_name,\n        lastName: data.billing?.last_name,\n        company: data.billing?.company,\n        address1: data.billing?.address_1,\n        address2: data.billing?.address_2,\n        city: data.billing?.city,\n        province: data.billing?.state,\n        provinceCode: data.billing?.state,\n        country: data.billing?.country,\n        countryCode: data.billing?.country,\n        zip: data.billing?.postcode,\n        phone: data.billing?.phone\n      },\n      lineItems: data.line_items?.map(item => ({\n        id: item.id?.toString(),\n        productId: item.product_id?.toString(),\n        variantId: item.variation_id?.toString(),\n        sku: item.sku,\n        name: item.name,\n        title: item.name,\n        quantity: item.quantity,\n        price: parseFloat(item.price),\n        totalDiscount: parseFloat(item.total_discount || 0),\n        requiresShipping: true,\n        taxable: item.total_tax > 0,\n        weight: parseFloat(item.weight || 0),\n        weightUnit: 'kg'\n      })) || [],\n      financials: {\n        subtotalPrice: parseFloat(data.subtotal || 0),\n        totalPrice: parseFloat(data.total || 0),\n        totalTax: parseFloat(data.total_tax || 0),\n        totalDiscount: parseFloat(data.discount_total || 0),\n        totalShipping: parseFloat(data.shipping_total || 0),\n        currency: data.currency\n      },\n      status: {\n        financialStatus: data.status === 'completed' || data.status === 'processing' ? 'paid' : 'pending',\n        fulfillmentStatus: data.status\n      },\n      metadata: {\n        rawData: data,\n        tags: data.meta_data?.filter(m => m.key === '_order_tags')?.map(m => m.value) || [],\n        note: data.customer_note\n      }\n    };\n  }\n  \n  normalizedOrders.push({\n    json: normalizedOrder,\n    pairedItem: item.pairedItem\n  });\n}\n\nreturn normalizedOrders;"
+      },
+      "id": "d4e5f6a7-b8c9-7d8e-1f2a-3b4c5d6e7f8a",
+      "name": "Normalize Order Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 400],
+      "notes": "Transforms orders from different platforms into a unified format"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "valid-email",
+              "leftValue": "={{ $json.customer.email }}",
+              "rightValue": "@",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "id": "has-items",
+              "leftValue": "={{ $json.lineItems.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "id": "has-shipping",
+              "leftValue": "={{ $json.shippingAddress.address1 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "e5f6a7b8-c9d0-8e9f-2a3b-4c5d6e7f8a9b",
+      "name": "Validate Order",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [960, 400],
+      "notes": "Validates that order has required fields before processing"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-oms-api.com/api/orders",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": []
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "f6a7b8c9-d0e1-9f0a-3b4c-5d6e7f8a9b0c",
+      "name": "Send to OMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OMS API Key"
+        }
+      },
+      "notes": "Sends normalized order to Order Management System"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "success-flag",
+              "name": "success",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "timestamp",
+              "name": "processedAt",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "order-id",
+              "name": "orderId",
+              "value": "={{ $json.orderId }}",
+              "type": "string"
+            },
+            {
+              "id": "platform",
+              "name": "platform",
+              "value": "={{ $json.platform }}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "a7b8c9d0-e1f2-0a1b-4c5d-6e7f8a9b0c1d",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1420, 300],
+      "notes": "Formats success response"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "error-flag",
+              "name": "error",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "error-reason",
+              "name": "reason",
+              "value": "Order validation failed - missing required fields",
+              "type": "string"
+            },
+            {
+              "id": "timestamp",
+              "name": "failedAt",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "order-data",
+              "name": "orderData",
+              "value": "={{ $json }}",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "id": "b8c9d0e1-f2a3-1b2c-5d6e-7f8a9b0c1d2e",
+      "name": "Validation Error",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1200, 500],
+      "notes": "Handles validation errors"
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "docId": "={{ $json.platform }}_{{ $json.orderId }}",
+        "dataToSend": "autoMapInputData",
+        "options": {}
+      },
+      "id": "c9d0e1f2-a3b4-2c3d-6e7f-8a9b0c1d2e3f",
+      "name": "Log Failed Order",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1420, 500],
+      "credentials": {
+        "redis": {
+          "id": "4",
+          "name": "Redis Cache"
+        }
+      },
+      "notes": "Logs failed orders to Redis for retry processing"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "d0e1f2a3-b4c5-3d4e-7f8a-9b0c1d2e3f4a",
+      "name": "Combine Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [1640, 400],
+      "notes": "Combines successful and failed order results"
+    },
+    {
+      "parameters": {
+        "channel": "logistics-orders",
+        "messageType": "text",
+        "text": "=📦 New order ingested\\n\\nPlatform: {{ $json.platform }}\\nOrder ID: {{ $json.orderId }}\\nStatus: {{ $json.success ? '✅ Success' : '❌ Failed' }}\\nProcessed: {{ $json.processedAt || $json.failedAt }}"
+      },
+      "id": "e1f2a3b4-c5d6-4e5f-8a9b-0c1d2e3f4a5b",
+      "name": "Send Slack Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1860, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack Workspace"
+        }
+      },
+      "notes": "Sends notification to Slack channel"
+    },
+    {
+      "parameters": {},
+      "id": "f2a3b4c5-d6e7-5f6a-9b0c-1d2e3f4a5b6c",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 180],
+      "parameters": {
+        "content": "## Multi-Channel Order Ingestion\n\nThis workflow:\n1. Receives orders from Shopify and WooCommerce\n2. Normalizes data into unified format\n3. Validates order data\n4. Sends to OMS API\n5. Logs failures for retry\n6. Sends Slack notifications\n\n**Setup Required:**\n- Configure Shopify credentials\n- Configure WooCommerce credentials\n- Update OMS API endpoint\n- Configure Redis for failure logging\n- Configure Slack for notifications",
+        "height": 360,
+        "width": 400
+      }
+    }
+  ],
+  "connections": {
+    "Shopify Order Created": {
+      "main": [
+        [
+          {
+            "node": "Merge Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WooCommerce Order Created": {
+      "main": [
+        [
+          {
+            "node": "Merge Orders",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Orders": {
+      "main": [
+        [
+          {
+            "node": "Normalize Order Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Order Data": {
+      "main": [
+        [
+          {
+            "node": "Validate Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Order": {
+      "main": [
+        [
+          {
+            "node": "Send to OMS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to OMS": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success Response": {
+      "main": [
+        [
+          {
+            "node": "Combine Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation Error": {
+      "main": [
+        [
+          {
+            "node": "Log Failed Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Order": {
+      "main": [
+        [
+          {
+            "node": "Combine Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combine Results": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "logistics",
+      "id": "1"
+    },
+    {
+      "name": "orders",
+      "id": "2"
+    },
+    {
+      "name": "ecommerce",
+      "id": "3"
+    }
+  ],
+  "meta": {
+    "instanceId": "logistics-multi-channel-order-ingestion"
+  },
+  "active": false
+}

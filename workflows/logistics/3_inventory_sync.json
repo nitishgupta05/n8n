@@ -1,0 +1,611 @@
+{
+  "name": "Real-Time Inventory Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-e5f6-4a5b-8c9d-inv001",
+      "name": "Schedule Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 400],
+      "notes": "Triggers inventory sync every 15 minutes"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inventory-sync",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b2c3d4e5-f6a7-5b6c-9d0e-inv002",
+      "name": "Webhook - Manual Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 600],
+      "webhookId": "inventory-sync-webhook",
+      "notes": "Alternative: Trigger sync manually via webhook"
+    },
+    {
+      "parameters": {},
+      "id": "c3d4e5f6-a7b8-6c7d-0e1f-inv003",
+      "name": "Merge Triggers",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [460, 500],
+      "notes": "Combines schedule and webhook triggers"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-wms-api.com/api/inventory/snapshot",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "includeReserved",
+              "value": "true"
+            },
+            {
+              "name": "includeInTransit",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "d4e5f6a7-b8c9-7d8e-1f2a-inv004",
+      "name": "Fetch WMS Inventory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 500],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "7",
+          "name": "WMS API Key"
+        }
+      },
+      "notes": "Fetches current inventory snapshot from WMS"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Transform WMS inventory data for ecommerce platforms\nconst wmsInventory = $input.all();\nconst transformedItems = [];\n\nfor (const item of wmsInventory) {\n  const data = item.json;\n  \n  // Calculate available quantity (total - reserved - safety stock)\n  const totalQuantity = data.quantity || 0;\n  const reservedQuantity = data.reserved || 0;\n  const inTransitQuantity = data.inTransit || 0;\n  const safetyStock = data.safetyStock || 0;\n  const damagedQuantity = data.damaged || 0;\n  \n  // Available = Total - Reserved - Damaged - Safety Stock\n  const availableQuantity = Math.max(0, \n    totalQuantity - reservedQuantity - damagedQuantity - safetyStock\n  );\n  \n  // Determine inventory status\n  let inventoryStatus = 'in_stock';\n  if (availableQuantity === 0) {\n    inventoryStatus = inTransitQuantity > 0 ? 'backordered' : 'out_of_stock';\n  } else if (availableQuantity < data.reorderPoint) {\n    inventoryStatus = 'low_stock';\n  }\n  \n  const transformed = {\n    sku: data.sku,\n    productId: data.productId,\n    variantId: data.variantId,\n    \n    // Quantity information\n    quantities: {\n      total: totalQuantity,\n      available: availableQuantity,\n      reserved: reservedQuantity,\n      inTransit: inTransitQuantity,\n      damaged: damagedQuantity,\n      safetyStock: safetyStock\n    },\n    \n    // Inventory levels\n    inventoryStatus: inventoryStatus,\n    reorderPoint: data.reorderPoint || 10,\n    reorderQuantity: data.reorderQuantity || 50,\n    \n    // Location information\n    warehouse: {\n      id: data.warehouseId,\n      name: data.warehouseName,\n      location: data.warehouseLocation\n    },\n    \n    // Multi-location inventory (if product is in multiple warehouses)\n    locations: data.locations || [],\n    \n    // Metadata\n    lastUpdated: data.updatedAt || new Date().toISOString(),\n    lastStockCheck: new Date().toISOString(),\n    \n    // Platform-specific IDs\n    shopifyInventoryItemId: data.shopifyInventoryItemId,\n    shopifyLocationId: data.shopifyLocationId,\n    woocommerceProductId: data.woocommerceProductId,\n    woocommerceVariationId: data.woocommerceVariationId\n  };\n  \n  transformedItems.push({ json: transformed });\n}\n\nreturn transformedItems;"
+      },
+      "id": "e5f6a7b8-c9d0-8e9f-2a3b-inv005",
+      "name": "Transform Inventory Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 500],
+      "notes": "Transforms WMS data and calculates available quantities"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "shopify-items",
+              "name": "shopifyItems",
+              "value": "={{ $json }}",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "id": "f6a7b8c9-d0e1-9f0a-3b4c-inv006",
+      "name": "Prepare Shopify Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1120, 380],
+      "notes": "Prepares data for Shopify update"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "woo-items",
+              "name": "woocommerceItems",
+              "value": "={{ $json }}",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "id": "a7b8c9d0-e1f2-0a1b-4c5d-inv007",
+      "name": "Prepare WooCommerce Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1120, 620],
+      "notes": "Prepares data for WooCommerce update"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "product",
+        "operation": "update",
+        "productId": "={{ $json.shopifyItems.productId }}",
+        "updateFields": {
+          "variants": "={{ [{\\\"inventory_item_id\\\": $json.shopifyItems.shopifyInventoryItemId, \\\"inventory_quantity\\\": $json.shopifyItems.quantities.available}] }}"
+        }
+      },
+      "id": "b8c9d0e1-f2a3-1b2c-5d6e-inv008",
+      "name": "Update Shopify Inventory",
+      "type": "n8n-nodes-base.shopify",
+      "typeVersion": 1,
+      "position": [1340, 380],
+      "credentials": {
+        "shopifyOAuth2Api": {
+          "id": "8",
+          "name": "Shopify OAuth2"
+        }
+      },
+      "notes": "Updates inventory levels in Shopify",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "resource": "product",
+        "operation": "update",
+        "productId": "={{ $json.woocommerceItems.woocommerceProductId }}",
+        "updateFields": {
+          "stock_quantity": "={{ $json.woocommerceItems.quantities.available }}",
+          "stock_status": "={{ $json.woocommerceItems.quantities.available > 0 ? 'instock' : 'outofstock' }}",
+          "manage_stock": true
+        }
+      },
+      "id": "c9d0e1f2-a3b4-2c3d-6e7f-inv009",
+      "name": "Update WooCommerce Inventory",
+      "type": "n8n-nodes-base.wooCommerce",
+      "typeVersion": 1,
+      "position": [1340, 620],
+      "credentials": {
+        "wooCommerceApi": {
+          "id": "2",
+          "name": "WooCommerce Account"
+        }
+      },
+      "notes": "Updates inventory levels in WooCommerce",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "d0e1f2a3-b4c5-3d4e-7f8a-inv010",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [1560, 500],
+      "notes": "Combines results from both platforms"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compile sync results and detect issues\nconst shopifyResults = $input.all().filter(item => \n  item.json.hasOwnProperty('shopifyItems') || \n  item.json.hasOwnProperty('inventory_item_id')\n);\nconst woocommerceResults = $input.all().filter(item => \n  item.json.hasOwnProperty('woocommerceItems') || \n  item.json.hasOwnProperty('stock_quantity')\n);\n\nconst shopifySuccess = shopifyResults.filter(r => !r.json.error).length;\nconst shopifyFailed = shopifyResults.filter(r => r.json.error).length;\nconst wooSuccess = woocommerceResults.filter(r => !r.json.error).length;\nconst wooFailed = woocommerceResults.filter(r => r.json.error).length;\n\nconst summary = {\n  syncTimestamp: new Date().toISOString(),\n  totalItemsProcessed: $input.all().length,\n  shopify: {\n    updated: shopifySuccess,\n    failed: shopifyFailed,\n    successRate: shopifyResults.length > 0 ? \n      Math.round((shopifySuccess / shopifyResults.length) * 100) : 0\n  },\n  woocommerce: {\n    updated: wooSuccess,\n    failed: wooFailed,\n    successRate: woocommerceResults.length > 0 ? \n      Math.round((wooSuccess / woocommerceResults.length) * 100) : 0\n  },\n  overallSuccess: (shopifySuccess + wooSuccess) > 0,\n  errors: $input.all()\n    .filter(item => item.json.error)\n    .map(item => ({\n      sku: item.json.sku || 'unknown',\n      error: item.json.error,\n      platform: item.json.shopifyItems ? 'shopify' : 'woocommerce'\n    }))\n};\n\nreturn [summary];"
+      },
+      "id": "e1f2a3b4-c5d6-4e5f-8a9b-inv011",
+      "name": "Compile Sync Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 500],
+      "notes": "Compiles sync statistics and error report"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "has-errors",
+              "leftValue": "={{ $json.errors.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "f2a3b4c5-d6e7-5f6a-9b0c-inv012",
+      "name": "Has Errors?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2000, 500],
+      "notes": "Checks if any errors occurred during sync"
+    },
+    {
+      "parameters": {
+        "channel": "logistics-inventory",
+        "messageType": "text",
+        "text": "=📦 Inventory Sync Complete\\n\\nTimestamp: {{ $json.syncTimestamp }}\\nTotal Items: {{ $json.totalItemsProcessed }}\\n\\n*Shopify:*\\n✅ Updated: {{ $json.shopify.updated }}\\n❌ Failed: {{ $json.shopify.failed }}\\n📊 Success Rate: {{ $json.shopify.successRate }}%\\n\\n*WooCommerce:*\\n✅ Updated: {{ $json.woocommerce.updated }}\\n❌ Failed: {{ $json.woocommerce.failed }}\\n📊 Success Rate: {{ $json.woocommerce.successRate }}%"
+      },
+      "id": "a3b4c5d6-e7f8-6a7b-0c1d-inv013",
+      "name": "Send Success Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2240, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack Workspace"
+        }
+      },
+      "notes": "Sends successful sync summary to Slack"
+    },
+    {
+      "parameters": {
+        "channel": "logistics-alerts",
+        "messageType": "text",
+        "text": "=⚠️ Inventory Sync Errors Detected\\n\\nTimestamp: {{ $json.syncTimestamp }}\\nTotal Errors: {{ $json.errors.length }}\\n\\n*Error Details:*\\n{{ $json.errors.map(e => `• SKU: ${e.sku} (${e.platform}) - ${e.error}`).join('\\n') }}\\n\\n*Summary:*\\nShopify: {{ $json.shopify.updated }}/{{ $json.shopify.updated + $json.shopify.failed }} succeeded\\nWooCommerce: {{ $json.woocommerce.updated }}/{{ $json.woocommerce.updated + $json.woocommerce.failed }} succeeded"
+      },
+      "id": "b4c5d6e7-f8a9-7b8c-1d2e-inv014",
+      "name": "Send Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2240, 600],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack Workspace"
+        }
+      },
+      "notes": "Alerts team about sync errors"
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "last_inventory_sync",
+        "value": "={{ JSON.stringify($json) }}",
+        "options": {
+          "ttl": 86400
+        }
+      },
+      "id": "c5d6e7f8-a9b0-8c9d-2e3f-inv015",
+      "name": "Cache Sync Results",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2460, 500],
+      "credentials": {
+        "redis": {
+          "id": "4",
+          "name": "Redis Cache"
+        }
+      },
+      "notes": "Caches sync results for 24 hours"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Compile Sync Results').item.json }}",
+        "options": {}
+      },
+      "id": "d6e7f8a9-b0c1-9d0e-3f4a-inv016",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2680, 500],
+      "notes": "Returns sync results to webhook caller"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "low-stock",
+              "leftValue": "={{ $json.inventoryStatus }}",
+              "rightValue": "low_stock",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or",
+          "conditions2": {
+            "conditions": [
+              {
+                "id": "out-of-stock",
+                "leftValue": "={{ $json.inventoryStatus }}",
+                "rightValue": "out_of_stock",
+                "operator": {
+                  "type": "string",
+                  "operation": "equals"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "id": "e7f8a9b0-c1d2-0e1f-4a5b-inv017",
+      "name": "Check Stock Levels",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1120, 280],
+      "notes": "Identifies low stock or out of stock items"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-procurement-api.com/api/purchase-orders/auto-generate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"sku\": \"{{ $json.sku }}\",\n  \"currentQuantity\": {{ $json.quantities.available }},\n  \"reorderPoint\": {{ $json.reorderPoint }},\n  \"reorderQuantity\": {{ $json.reorderQuantity }},\n  \"urgency\": \"{{ $json.inventoryStatus === 'out_of_stock' ? 'high' : 'medium' }}\",\n  \"requestedBy\": \"automated_inventory_sync\",\n  \"timestamp\": \"{{ $now.toISO() }}\"\n}",
+        "options": {}
+      },
+      "id": "f8a9b0c1-d2e3-1f2a-5b6c-inv018",
+      "name": "Auto-Generate PO",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 180],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "9",
+          "name": "Procurement API Key"
+        }
+      },
+      "notes": "Automatically generates purchase order for low stock items"
+    },
+    {
+      "parameters": {},
+      "id": "a9b0c1d2-e3f4-2a3b-6c7d-inv019",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 200],
+      "parameters": {
+        "content": "## Real-Time Inventory Sync\n\nThis workflow:\n1. Runs every 15 minutes (or via webhook)\n2. Fetches inventory snapshot from WMS\n3. Calculates available quantities\n4. Updates Shopify and WooCommerce in parallel\n5. Compiles sync statistics\n6. Sends notifications (success summary or error alerts)\n7. Auto-generates purchase orders for low stock\n8. Caches results for monitoring\n\n**Setup Required:**\n- Configure WMS API endpoint\n- Set up Shopify OAuth2 credentials\n- Set up WooCommerce credentials\n- Configure Slack notifications\n- Set up Redis for caching\n- Configure procurement API for auto-PO",
+        "height": 520,
+        "width": 420
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Merge Triggers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Merge Triggers",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Triggers": {
+      "main": [
+        [
+          {
+            "node": "Fetch WMS Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch WMS Inventory": {
+      "main": [
+        [
+          {
+            "node": "Transform Inventory Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transform Inventory Data": {
+      "main": [
+        [
+          {
+            "node": "Prepare Shopify Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare WooCommerce Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check Stock Levels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Shopify Data": {
+      "main": [
+        [
+          {
+            "node": "Update Shopify Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare WooCommerce Data": {
+      "main": [
+        [
+          {
+            "node": "Update WooCommerce Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Shopify Inventory": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update WooCommerce Inventory": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          {
+            "node": "Compile Sync Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Sync Results": {
+      "main": [
+        [
+          {
+            "node": "Has Errors?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Errors?": {
+      "main": [
+        [
+          {
+            "node": "Send Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Success Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Success Summary": {
+      "main": [
+        [
+          {
+            "node": "Cache Sync Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Cache Sync Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cache Sync Results": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Stock Levels": {
+      "main": [
+        [
+          {
+            "node": "Auto-Generate PO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "logistics",
+      "id": "1"
+    },
+    {
+      "name": "inventory",
+      "id": "6"
+    },
+    {
+      "name": "sync",
+      "id": "7"
+    }
+  ],
+  "meta": {
+    "instanceId": "logistics-inventory-sync"
+  },
+  "active": false
+}
